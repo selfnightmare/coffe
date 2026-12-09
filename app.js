@@ -196,9 +196,15 @@ checkoutForm.addEventListener('submit', (event) => {
 
     const name = checkoutForm.elements.namedItem('customerName').value.trim();
     const phone = checkoutForm.elements.namedItem('phone').value.trim();
+    const normalizedPhone = phone.replace(/[^\d+]/g, '');
 
     if (!name || !phone) {
         orderStatus.textContent = 'Укажите имя и телефон для самовывоза.';
+        return;
+    }
+
+    if (!/^(\+7|8)\d{10}$/.test(normalizedPhone)) {
+        orderStatus.textContent = 'Введите казахстанский номер в формате +7 777 777 7777.';
         return;
     }
 
@@ -206,3 +212,349 @@ checkoutForm.addEventListener('submit', (event) => {
 });
 
 renderCart();
+
+const authDialog = document.querySelector('#auth-dialog');
+const authClose = document.querySelector('#auth-close');
+const accountButton = document.querySelector('#account-button');
+const authStatus = document.querySelector('#auth-status');
+const loginPanel = document.querySelector('#login-panel');
+const registerPanel = document.querySelector('#register-panel');
+const resetPanel = document.querySelector('#reset-panel');
+const resetCodeBlock = document.querySelector('#reset-code');
+const resetPasswordButton = document.querySelector('#reset-password-button');
+const authTabs = document.querySelectorAll('[data-auth-view][role="tab"]');
+const toast = document.querySelector('#toast');
+
+const AUTH_USERS_KEY = 'chifirok_demo_users';
+const AUTH_SESSION_KEY = 'chifirok_demo_session';
+let resetRequest = null;
+let toastTimer = null;
+
+function getUsers() {
+    try {
+        return JSON.parse(localStorage.getItem(AUTH_USERS_KEY) || '[]');
+    } catch {
+        return [];
+    }
+}
+
+function saveUsers(users) {
+    localStorage.setItem(AUTH_USERS_KEY, JSON.stringify(users));
+}
+
+function getSession() {
+    try {
+        return JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || 'null');
+    } catch {
+        return null;
+    }
+}
+
+function setSession(session) {
+    if (session) {
+        localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+    } else {
+        localStorage.removeItem(AUTH_SESSION_KEY);
+    }
+    renderAccountButton();
+}
+
+function renderAccountButton() {
+    const session = getSession();
+    accountButton.textContent = session ? 'Выйти' : 'Войти';
+}
+
+function showToast(message) {
+    window.clearTimeout(toastTimer);
+    toast.textContent = message;
+    toast.hidden = false;
+    toastTimer = window.setTimeout(() => {
+        toast.hidden = true;
+    }, 3500);
+}
+
+function setAuthStatus(message, isError = false) {
+    authStatus.textContent = message;
+    authStatus.classList.toggle('is-error', isError);
+}
+
+function clearAuthErrors(form) {
+    form.querySelectorAll('[aria-invalid="true"]').forEach((input) => {
+        input.removeAttribute('aria-invalid');
+    });
+}
+
+function setInvalidInput(input) {
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+}
+
+function showAuthView(view) {
+    const loginVisible = view === 'login';
+    const registerVisible = view === 'register';
+    const resetVisible = view === 'reset';
+
+    loginPanel.hidden = !loginVisible;
+    registerPanel.hidden = !registerVisible;
+    resetPanel.hidden = !resetVisible;
+    resetCodeBlock.hidden = view === 'reset' ? resetCodeBlock.hidden : true;
+
+    authTabs.forEach((tab) => {
+        const isActive = tab.dataset.authView === view;
+        tab.classList.toggle('is-active', isActive);
+        tab.setAttribute('aria-selected', String(isActive));
+    });
+    setAuthStatus('');
+}
+
+function bytesToHex(bytes) {
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let index = 0; index < bytes.length; index += 1) {
+        bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+    }
+    return bytes;
+}
+
+async function hashPassword(password, saltHex) {
+    if (!window.crypto?.subtle) {
+        throw new Error('Ваш браузер не поддерживает защищённое хеширование.');
+    }
+
+    const encoder = new TextEncoder();
+    const salt = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+    const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(password),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+    );
+    const derived = await crypto.subtle.deriveBits(
+        {
+            name: 'PBKDF2',
+            salt,
+            iterations: 120000,
+            hash: 'SHA-256'
+        },
+        keyMaterial,
+        256
+    );
+
+    return {
+        hash: bytesToHex(new Uint8Array(derived)),
+        salt: bytesToHex(salt)
+    };
+}
+
+function openAuth(view = 'login') {
+    showAuthView(view);
+    if (typeof authDialog.showModal === 'function') {
+        authDialog.showModal();
+    } else {
+        authDialog.setAttribute('open', '');
+    }
+}
+
+accountButton.addEventListener('click', () => {
+    if (getSession()) {
+        setSession(null);
+        showToast('Вы вышли из аккаунта.');
+        return;
+    }
+    openAuth();
+});
+
+authClose.addEventListener('click', () => authDialog.close());
+
+authDialog.addEventListener('click', (event) => {
+    if (event.target === authDialog) {
+        authDialog.close();
+    }
+});
+
+document.querySelectorAll('[data-auth-view]').forEach((control) => {
+    control.addEventListener('click', () => {
+        showAuthView(control.dataset.authView);
+    });
+});
+
+authTabs.forEach((tab) => {
+    tab.addEventListener('click', () => showAuthView(tab.dataset.authView));
+});
+
+registerPanel.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    clearAuthErrors(registerPanel);
+
+    const data = new FormData(registerPanel);
+    const name = String(data.get('name') || '').trim();
+    const email = String(data.get('email') || '').trim().toLowerCase();
+    const password = String(data.get('password') || '');
+    const nameInput = registerPanel.elements.namedItem('name');
+    const emailInput = registerPanel.elements.namedItem('email');
+    const passwordInput = registerPanel.elements.namedItem('password');
+
+    if (name.length < 2) {
+        setAuthStatus('Введите имя не короче двух символов.', true);
+        setInvalidInput(nameInput);
+        return;
+    }
+
+    if (!email.includes('@') || !email.includes('.')) {
+        setAuthStatus('Введите корректный email.', true);
+        setInvalidInput(emailInput);
+        return;
+    }
+
+    if (password.length < 8) {
+        setAuthStatus('Пароль должен содержать не менее 8 символов.', true);
+        setInvalidInput(passwordInput);
+        return;
+    }
+
+    const users = getUsers();
+    if (users.some((user) => user.email === email)) {
+        setAuthStatus('Аккаунт с таким email уже существует.', true);
+        setInvalidInput(emailInput);
+        return;
+    }
+
+    try {
+        const passwordData = await hashPassword(password);
+        users.push({
+            id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+            name,
+            email,
+            passwordHash: passwordData.hash,
+            passwordSalt: passwordData.salt,
+            createdAt: new Date().toISOString()
+        });
+        saveUsers(users);
+        setSession({ name, email });
+        authDialog.close();
+        registerPanel.reset();
+        showToast(`Аккаунт создан. Добро пожаловать, ${name}!`);
+    } catch (error) {
+        setAuthStatus(error.message || 'Не удалось создать аккаунт.', true);
+    }
+});
+
+loginPanel.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    clearAuthErrors(loginPanel);
+
+    const data = new FormData(loginPanel);
+    const email = String(data.get('email') || '').trim().toLowerCase();
+    const password = String(data.get('password') || '');
+    const emailInput = loginPanel.elements.namedItem('email');
+    const passwordInput = loginPanel.elements.namedItem('password');
+    const user = getUsers().find((candidate) => candidate.email === email);
+
+    if (!user) {
+        setAuthStatus('Аккаунт с таким email не найден.', true);
+        setInvalidInput(emailInput);
+        return;
+    }
+
+    if (password.length < 8) {
+        setAuthStatus('Введите пароль не короче 8 символов.', true);
+        setInvalidInput(passwordInput);
+        return;
+    }
+
+    try {
+        const passwordData = await hashPassword(password, user.passwordSalt);
+        if (passwordData.hash !== user.passwordHash) {
+            setAuthStatus('Неверный email или пароль.', true);
+            setInvalidInput(passwordInput);
+            return;
+        }
+
+        setSession({ name: user.name, email: user.email });
+        authDialog.close();
+        loginPanel.reset();
+        showToast(`С возвращением, ${user.name}!`);
+    } catch (error) {
+        setAuthStatus(error.message || 'Не удалось выполнить вход.', true);
+    }
+});
+
+resetPanel.addEventListener('submit', (event) => {
+    event.preventDefault();
+
+    if (event.submitter && event.submitter !== resetPasswordButton) {
+        const data = new FormData(resetPanel);
+        const email = String(data.get('email') || '').trim().toLowerCase();
+        const emailInput = resetPanel.elements.namedItem('email');
+        const user = getUsers().find((candidate) => candidate.email === email);
+
+        if (!user) {
+            setAuthStatus('Аккаунт с таким email не найден.', true);
+            setInvalidInput(emailInput);
+            return;
+        }
+
+        const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+        resetRequest = {
+            email,
+            code,
+            expiresAt: Date.now() + 15 * 60 * 1000
+        };
+        resetCodeBlock.hidden = false;
+        resetPasswordButton.disabled = false;
+        setAuthStatus(`Демо-код сброса: ${code}`);
+        resetCodeBlock.querySelector('[name="code"]').focus();
+    }
+});
+
+resetPasswordButton.addEventListener('click', async () => {
+    if (!resetRequest || resetRequest.expiresAt < Date.now()) {
+        resetRequest = null;
+        resetCodeBlock.hidden = true;
+        setAuthStatus('Код сброса истёк. Запросите новый код.', true);
+        return;
+    }
+
+    const codeInput = resetCodeBlock.querySelector('[name="code"]');
+    const newPasswordInput = resetCodeBlock.querySelector('[name="newPassword"]');
+    const code = codeInput.value.trim();
+    const newPassword = newPasswordInput.value;
+
+    if (code !== resetRequest.code) {
+        setAuthStatus('Код сброса указан неверно.', true);
+        setInvalidInput(codeInput);
+        return;
+    }
+
+    if (newPassword.length < 8) {
+        setAuthStatus('Новый пароль должен содержать не менее 8 символов.', true);
+        setInvalidInput(newPasswordInput);
+        return;
+    }
+
+    try {
+        const users = getUsers();
+        const user = users.find((candidate) => candidate.email === resetRequest.email);
+        if (!user) {
+            throw new Error('Аккаунт больше не существует.');
+        }
+
+        const passwordData = await hashPassword(newPassword);
+        user.passwordHash = passwordData.hash;
+        user.passwordSalt = passwordData.salt;
+        saveUsers(users);
+        resetRequest = null;
+        resetCodeBlock.hidden = true;
+        resetPanel.reset();
+        showAuthView('login');
+        showToast('Пароль успешно изменён.');
+    } catch (error) {
+        setAuthStatus(error.message || 'Не удалось сменить пароль.', true);
+    }
+});
+
+renderAccountButton();
