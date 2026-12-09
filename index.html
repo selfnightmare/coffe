@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f8f5f0">
+    <meta name="theme-color" content="#29211c">
     <meta name="format-detection" content="telephone=no">
     <meta name="robots" content="index, follow">
     <meta name="description"
@@ -12,7 +12,7 @@
     <meta property="og:title" content="Chifirok — кофе с характером">
     <meta property="og:description" content="Найдите свой любимый напиток и оформите демо-заказ в Chifirok.">
     <meta property="og:type" content="website">
-    <meta property="og:image" content="images (5).jpg">
+    <meta property="og:image" content="coffe image.jpg">
     <meta property="og:locale" content="ru_RU">
     <title>Chifirok — кофе с характером</title>
     <link rel="stylesheet" href="style.css">
@@ -67,7 +67,7 @@
 
                 <div class="hero-visual">
                     <div class="hero-image-frame">
-                        <img src="images (5).jpg" alt="Свежеприготовленный кофе в уютной кофейне">
+                        <img src="coffe image.jpg" alt="Капучино с латте-артом и кофейными зёрнами на блюдце">
                     </div>
                     <div class="image-sticker" role="img" aria-label="Сделано с теплом">
                         <span aria-hidden="true">♡</span>
@@ -192,7 +192,7 @@
                             </label>
                         </div>
                         <button class="button button-primary checkout-button" type="submit">Подтвердить заказ</button>
-                        <p class="order-disclaimer">Демо-режим: заказ не отправляется в кофейню.</p>
+                        <p class="order-disclaimer">Заказ сохранится в системе кофейни для обработки.</p>
                     </form>
                     <p class="order-status" id="order-status" role="status" aria-live="polite"></p>
                 </section>
@@ -329,38 +329,16 @@
                 <button class="button button-primary auth-submit" type="submit">Создать аккаунт</button>
             </form>
 
-            <form class="auth-form" id="reset-panel" role="tabpanel" hidden>
+            <div class="auth-form" id="reset-panel" role="tabpanel" hidden>
                 <div class="reset-copy">
                     <h3>Восстановление пароля</h3>
-                    <p>В демо-режиме код сброса будет показан на экране, а письмо отправляться не будет.</p>
+                    <p>Автоматический сброс пока не настроен. Обратитесь в кофейню, чтобы восстановить доступ.</p>
                 </div>
-                <label>
-                    Email
-                    <input type="email" name="email" autocomplete="email" maxlength="120" placeholder="you@example.com"
-                        required>
-                </label>
-                <button class="button button-primary auth-submit" type="submit">Получить код</button>
                 <button class="auth-text-button" type="button" data-auth-view="login">Вернуться ко входу</button>
-
-                <div class="reset-code" id="reset-code" hidden>
-                    <label>
-                        Код из 6 цифр
-                        <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code"
-                            pattern="[0-9]{6}" maxlength="6" placeholder="000000">
-                    </label>
-                    <label>
-                        Новый пароль
-                        <input type="password" name="newPassword" autocomplete="new-password" minlength="8"
-                            maxlength="72" placeholder="Не менее 8 символов">
-                    </label>
-                    <button class="button button-primary auth-submit" type="button" id="reset-password-button">
-                        Сменить пароль
-                    </button>
-                </div>
-            </form>
+            </div>
 
             <p class="auth-status" id="auth-status" role="status" aria-live="polite"></p>
-            <p class="auth-disclaimer">Демо-аккаунт хранится только в вашем браузере.</p>
+            <p class="auth-disclaimer">Сессия защищена серверной cookie; пароли в браузере не сохраняются.</p>
         </div>
     </dialog>
 

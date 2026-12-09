@@ -77,6 +77,34 @@ function formatKzt(amount) {
     return `${formatPrice.format(amount)} ₸`;
 }
 
+async function apiRequest(path, { method = 'GET', body } = {}) {
+    const options = {
+        method,
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' }
+    };
+
+    if (body !== undefined) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+    }
+
+    const response = await fetch(path, options);
+    let result;
+
+    try {
+        result = await response.json();
+    } catch {
+        throw new Error('Сервер вернул некорректный ответ. Проверьте настройку API.');
+    }
+
+    if (!response.ok) {
+        throw new Error(result.error || `Запрос завершился с ошибкой (${response.status}).`);
+    }
+
+    return result;
+}
+
 function renderCart() {
     orderItems.replaceChildren();
 
@@ -191,7 +219,7 @@ orderItems.addEventListener('click', (event) => {
     renderCart();
 });
 
-checkoutForm.addEventListener('submit', (event) => {
+checkoutForm.addEventListener('submit', async (event) => {
     event.preventDefault();
 
     const name = checkoutForm.elements.namedItem('customerName').value.trim();
@@ -208,7 +236,32 @@ checkoutForm.addEventListener('submit', (event) => {
         return;
     }
 
-    orderStatus.textContent = `Спасибо, ${name}! Заказ рассчитан в демо-режиме и не отправлен в кофейню.`;
+    const submitButton = checkoutForm.querySelector('button[type="submit"]');
+    const originalButtonText = submitButton.textContent;
+    submitButton.disabled = true;
+    submitButton.textContent = 'Сохраняем заказ...';
+    orderStatus.textContent = '';
+
+    try {
+        const result = await apiRequest('/api/orders', {
+            method: 'POST',
+            body: {
+                customerName: name,
+                phone: normalizedPhone,
+                items: [...orderCart].map(([id, quantity]) => ({ id, quantity }))
+            }
+        });
+
+        orderCart.clear();
+        checkoutForm.reset();
+        renderCart();
+        orderStatus.textContent = `Спасибо, ${name}! Заказ ${result.order.id.slice(0, 8).toUpperCase()} сохранён.`;
+    } catch (error) {
+        orderStatus.textContent = error.message || 'Не удалось сохранить заказ. Попробуйте позже.';
+    } finally {
+        submitButton.disabled = false;
+        submitButton.textContent = originalButtonText;
+    }
 });
 
 renderCart();
@@ -220,48 +273,14 @@ const authStatus = document.querySelector('#auth-status');
 const loginPanel = document.querySelector('#login-panel');
 const registerPanel = document.querySelector('#register-panel');
 const resetPanel = document.querySelector('#reset-panel');
-const resetCodeBlock = document.querySelector('#reset-code');
-const resetPasswordButton = document.querySelector('#reset-password-button');
 const authTabs = document.querySelectorAll('[data-auth-view][role="tab"]');
 const toast = document.querySelector('#toast');
 
-const AUTH_USERS_KEY = 'chifirok_demo_users';
-const AUTH_SESSION_KEY = 'chifirok_demo_session';
-let resetRequest = null;
+let currentUser = null;
 let toastTimer = null;
 
-function getUsers() {
-    try {
-        return JSON.parse(localStorage.getItem(AUTH_USERS_KEY) || '[]');
-    } catch {
-        return [];
-    }
-}
-
-function saveUsers(users) {
-    localStorage.setItem(AUTH_USERS_KEY, JSON.stringify(users));
-}
-
-function getSession() {
-    try {
-        return JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || 'null');
-    } catch {
-        return null;
-    }
-}
-
-function setSession(session) {
-    if (session) {
-        localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
-    } else {
-        localStorage.removeItem(AUTH_SESSION_KEY);
-    }
-    renderAccountButton();
-}
-
 function renderAccountButton() {
-    const session = getSession();
-    accountButton.textContent = session ? 'Выйти' : 'Войти';
+    accountButton.textContent = currentUser ? 'Выйти' : 'Войти';
 }
 
 function showToast(message) {
@@ -297,7 +316,6 @@ function showAuthView(view) {
     loginPanel.hidden = !loginVisible;
     registerPanel.hidden = !registerVisible;
     resetPanel.hidden = !resetVisible;
-    resetCodeBlock.hidden = view === 'reset' ? resetCodeBlock.hidden : true;
 
     authTabs.forEach((tab) => {
         const isActive = tab.dataset.authView === view;
@@ -305,49 +323,6 @@ function showAuthView(view) {
         tab.setAttribute('aria-selected', String(isActive));
     });
     setAuthStatus('');
-}
-
-function bytesToHex(bytes) {
-    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function hexToBytes(hex) {
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let index = 0; index < bytes.length; index += 1) {
-        bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
-    }
-    return bytes;
-}
-
-async function hashPassword(password, saltHex) {
-    if (!window.crypto?.subtle) {
-        throw new Error('Ваш браузер не поддерживает защищённое хеширование.');
-    }
-
-    const encoder = new TextEncoder();
-    const salt = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
-    const keyMaterial = await crypto.subtle.importKey(
-        'raw',
-        encoder.encode(password),
-        'PBKDF2',
-        false,
-        ['deriveBits']
-    );
-    const derived = await crypto.subtle.deriveBits(
-        {
-            name: 'PBKDF2',
-            salt,
-            iterations: 120000,
-            hash: 'SHA-256'
-        },
-        keyMaterial,
-        256
-    );
-
-    return {
-        hash: bytesToHex(new Uint8Array(derived)),
-        salt: bytesToHex(salt)
-    };
 }
 
 function openAuth(view = 'login') {
@@ -359,13 +334,23 @@ function openAuth(view = 'login') {
     }
 }
 
-accountButton.addEventListener('click', () => {
-    if (getSession()) {
-        setSession(null);
-        showToast('Вы вышли из аккаунта.');
+accountButton.addEventListener('click', async () => {
+    if (!currentUser) {
+        openAuth();
         return;
     }
-    openAuth();
+
+    accountButton.disabled = true;
+    try {
+        await apiRequest('/api/logout', { method: 'POST' });
+        currentUser = null;
+        renderAccountButton();
+        showToast('Вы вышли из аккаунта.');
+    } catch (error) {
+        showToast(error.message || 'Не удалось завершить сеанс.');
+    } finally {
+        accountButton.disabled = false;
+    }
 });
 
 authClose.addEventListener('click', () => authDialog.close());
@@ -380,10 +365,6 @@ document.querySelectorAll('[data-auth-view]').forEach((control) => {
     control.addEventListener('click', () => {
         showAuthView(control.dataset.authView);
     });
-});
-
-authTabs.forEach((tab) => {
-    tab.addEventListener('click', () => showAuthView(tab.dataset.authView));
 });
 
 registerPanel.addEventListener('submit', async (event) => {
@@ -404,37 +385,25 @@ registerPanel.addEventListener('submit', async (event) => {
         return;
     }
 
-    if (!email.includes('@') || !email.includes('.')) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         setAuthStatus('Введите корректный email.', true);
         setInvalidInput(emailInput);
         return;
     }
 
-    if (password.length < 8) {
-        setAuthStatus('Пароль должен содержать не менее 8 символов.', true);
+    if (password.length < 8 || password.length > 72) {
+        setAuthStatus('Пароль должен содержать от 8 до 72 символов.', true);
         setInvalidInput(passwordInput);
         return;
     }
 
-    const users = getUsers();
-    if (users.some((user) => user.email === email)) {
-        setAuthStatus('Аккаунт с таким email уже существует.', true);
-        setInvalidInput(emailInput);
-        return;
-    }
-
     try {
-        const passwordData = await hashPassword(password);
-        users.push({
-            id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-            name,
-            email,
-            passwordHash: passwordData.hash,
-            passwordSalt: passwordData.salt,
-            createdAt: new Date().toISOString()
+        const result = await apiRequest('/api/register', {
+            method: 'POST',
+            body: { name, email, password }
         });
-        saveUsers(users);
-        setSession({ name, email });
+        currentUser = result.user;
+        renderAccountButton();
         authDialog.close();
         registerPanel.reset();
         showToast(`Аккаунт создан. Добро пожаловать, ${name}!`);
@@ -452,109 +421,44 @@ loginPanel.addEventListener('submit', async (event) => {
     const password = String(data.get('password') || '');
     const emailInput = loginPanel.elements.namedItem('email');
     const passwordInput = loginPanel.elements.namedItem('password');
-    const user = getUsers().find((candidate) => candidate.email === email);
 
-    if (!user) {
-        setAuthStatus('Аккаунт с таким email не найден.', true);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setAuthStatus('Введите корректный email.', true);
         setInvalidInput(emailInput);
         return;
     }
 
-    if (password.length < 8) {
-        setAuthStatus('Введите пароль не короче 8 символов.', true);
+    if (password.length < 8 || password.length > 72) {
+        setAuthStatus('Введите пароль от 8 до 72 символов.', true);
         setInvalidInput(passwordInput);
         return;
     }
 
     try {
-        const passwordData = await hashPassword(password, user.passwordSalt);
-        if (passwordData.hash !== user.passwordHash) {
-            setAuthStatus('Неверный email или пароль.', true);
-            setInvalidInput(passwordInput);
-            return;
-        }
-
-        setSession({ name: user.name, email: user.email });
+        const result = await apiRequest('/api/login', {
+            method: 'POST',
+            body: { email, password }
+        });
+        currentUser = result.user;
+        renderAccountButton();
         authDialog.close();
         loginPanel.reset();
-        showToast(`С возвращением, ${user.name}!`);
+        showToast(`С возвращением, ${currentUser.name}!`);
     } catch (error) {
         setAuthStatus(error.message || 'Не удалось выполнить вход.', true);
     }
 });
 
-resetPanel.addEventListener('submit', (event) => {
-    event.preventDefault();
-
-    if (event.submitter && event.submitter !== resetPasswordButton) {
-        const data = new FormData(resetPanel);
-        const email = String(data.get('email') || '').trim().toLowerCase();
-        const emailInput = resetPanel.elements.namedItem('email');
-        const user = getUsers().find((candidate) => candidate.email === email);
-
-        if (!user) {
-            setAuthStatus('Аккаунт с таким email не найден.', true);
-            setInvalidInput(emailInput);
-            return;
-        }
-
-        const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-        resetRequest = {
-            email,
-            code,
-            expiresAt: Date.now() + 15 * 60 * 1000
-        };
-        resetCodeBlock.hidden = false;
-        resetPasswordButton.disabled = false;
-        setAuthStatus(`Демо-код сброса: ${code}`);
-        resetCodeBlock.querySelector('[name="code"]').focus();
-    }
-});
-
-resetPasswordButton.addEventListener('click', async () => {
-    if (!resetRequest || resetRequest.expiresAt < Date.now()) {
-        resetRequest = null;
-        resetCodeBlock.hidden = true;
-        setAuthStatus('Код сброса истёк. Запросите новый код.', true);
-        return;
-    }
-
-    const codeInput = resetCodeBlock.querySelector('[name="code"]');
-    const newPasswordInput = resetCodeBlock.querySelector('[name="newPassword"]');
-    const code = codeInput.value.trim();
-    const newPassword = newPasswordInput.value;
-
-    if (code !== resetRequest.code) {
-        setAuthStatus('Код сброса указан неверно.', true);
-        setInvalidInput(codeInput);
-        return;
-    }
-
-    if (newPassword.length < 8) {
-        setAuthStatus('Новый пароль должен содержать не менее 8 символов.', true);
-        setInvalidInput(newPasswordInput);
-        return;
-    }
-
+async function loadCurrentUser() {
     try {
-        const users = getUsers();
-        const user = users.find((candidate) => candidate.email === resetRequest.email);
-        if (!user) {
-            throw new Error('Аккаунт больше не существует.');
-        }
-
-        const passwordData = await hashPassword(newPassword);
-        user.passwordHash = passwordData.hash;
-        user.passwordSalt = passwordData.salt;
-        saveUsers(users);
-        resetRequest = null;
-        resetCodeBlock.hidden = true;
-        resetPanel.reset();
-        showAuthView('login');
-        showToast('Пароль успешно изменён.');
+        const result = await apiRequest('/api/session');
+        currentUser = result.user;
+        renderAccountButton();
     } catch (error) {
-        setAuthStatus(error.message || 'Не удалось сменить пароль.', true);
+        currentUser = null;
+        renderAccountButton();
+        showToast(error.message || 'Не удалось проверить подключение к базе данных.');
     }
-});
+}
 
-renderAccountButton();
+loadCurrentUser();
